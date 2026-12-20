@@ -1,0 +1,108 @@
+name: Verify All 3,264 elon00 Repos (Lean 4)
+
+on:
+  workflow_dispatch:
+    inputs:
+      lean_version:
+        description: "Lean 4 release tag to compile against"
+        required: false
+        default: "v4.37.1"
+      owner:
+        description: "GitHub user/org owner"
+        required: false
+        default: "elon00"
+      workers:
+        description: "Parallel compile workers per runner"
+        required: false
+        default: "4"
+
+concurrency:
+  group: lean-portfolio-audit-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Shard ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14", "15"]
+
+    steps:
+      - name: Checkout control repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache Lean toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ inputs.lean_version }}
+
+      - name: Install elan + Lean ${{ inputs.lean_version }}
+        shell: bash
+        run: |
+          if [ ! -x "$HOME/.elan/bin/lean" ]; then
+            curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain "leanprover/lean4:${{ inputs.lean_version }}"
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" default "leanprover/lean4:${{ inputs.lean_version }}"
+          "$HOME/.elan/bin/lean" --version
+
+      - name: Verify shard ${{ matrix.shard }}
+        shell: bash
+        run: |
+          python3 verify_shard.py \
+            --owner "${{ inputs.owner }}" \
+            --shard-file "shards/shard_${{ matrix.shard }}.csv" \
+            --shard-id "${{ matrix.shard }}" \
+            --out-dir out \
+            --workers "${{ inputs.workers }}"
+
+      - name: Upload shard ${{ matrix.shard }} results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shard-${{ matrix.shard }}
+          path: out/
+          retention-days: 30
+
+  aggregate:
+    name: Aggregate All 16 Shards
+    runs-on: ubuntu-latest
+    needs: verify
+    if: always()
+
+    steps:
+      - name: Checkout control repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download all shard artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: shard-*
+
+      - name: Merge results & generate summary
+        shell: bash
+        run: |
+          python3 aggregate_results.py --in-dir artifacts --out-dir merged
+          cat merged/all_3264_summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload unified 3,264-repo audit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: all-3264-lean-audit-report
+          path: merged/
+          retention-days: 90
