@@ -1,0 +1,77 @@
+name: Batch Upgrade Lean 4.37.1 (Opt-In PRs)
+
+on:
+  workflow_dispatch:
+    inputs:
+      start_index:
+        description: "0-based offset into the 3,264 non-fork repo list"
+        required: true
+        default: "0"
+      batch_size:
+        description: "Number of repos to process in this batch (keep <= 25)"
+        required: true
+        default: "10"
+      dry_run:
+        description: "Dry run only (no pushes or PRs created)"
+        type: boolean
+        default: true
+      target_version:
+        description: "Lean 4 release tag"
+        required: false
+        default: "v4.37.1"
+      owner:
+        description: "GitHub user/org owner"
+        required: false
+        default: "elon00"
+
+permissions:
+  contents: read
+
+jobs:
+  rollout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout audit control repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache Lean toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ inputs.target_version }}
+
+      - name: Install elan + Lean ${{ inputs.target_version }}
+        shell: bash
+        run: |
+          if [ ! -x "$HOME/.elan/bin/lean" ]; then
+            curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain "leanprover/lean4:${{ inputs.target_version }}"
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" default "leanprover/lean4:${{ inputs.target_version }}"
+          "$HOME/.elan/bin/lean" --version
+
+      - name: Run batch rollout script
+        env:
+          GH_TOKEN: ${{ secrets.PORTFOLIO_PR_TOKEN }}
+          OWNER: ${{ inputs.owner }}
+          START_INDEX: ${{ inputs.start_index }}
+          BATCH_SIZE: ${{ inputs.batch_size }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        shell: bash
+        run: |
+          python3 rollout_batch.py
+
+      - name: Upload batch rollout report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lean-rollout-batch-${{ inputs.start_index }}-${{ inputs.batch_size }}
+          path: rollout_out/
+          retention-days: 30
